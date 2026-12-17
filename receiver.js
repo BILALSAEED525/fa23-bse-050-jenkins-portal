@@ -8,7 +8,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = process.env.RECEIVER_PORT || 4000;
+const PORT = process.env.RECEIVER_PORT || 5001;
 const REPORT_FILE = path.join(__dirname, 'test-report.json');
 
 // Optional password. If REPORT_TOKEN is set, only requests that send the same
@@ -46,7 +46,7 @@ app.post('/report', (req, res) => {
   res.json({ message: 'Report saved.' });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`Report receiver listening at http://localhost:${PORT}`);
   console.log(`Reports will be saved to ${REPORT_FILE}`);
 });
