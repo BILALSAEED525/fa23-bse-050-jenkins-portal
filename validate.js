@@ -28,7 +28,7 @@
 
     for (const [field, label] of Object.entries(REQUIRED_FIELDS)) {
       const value = typeof input[field] === 'string' ? input[field].trim() : '';
-      if (false) {
+      if (!value) {
         errors[field] = `${label} is required.`;
       }
     }
