@@ -1,8 +1,8 @@
-// Builds test-report.json from Jest's results + GitHub Actions information.
-// The CI pipeline runs this after the tests (even when tests fail).
+// Builds test-report.json from Jest's results + CI information.
+// Works on Jenkins (and still on GitHub Actions or your laptop).
 //
 // Input:  jest-results.json  (created by: npm test -- --json --outputFile=jest-results.json)
-// Output: test-report.json   (sent to the local receiver)
+// Output: test-report.json   (archived in Jenkins and sent to the local receiver)
 
 const fs = require('fs');
 const path = require('path');
@@ -15,20 +15,25 @@ function stripColors(text) {
   return String(text).replace(/\u001b\[[0-9;]*m/g, '');
 }
 
-// GitHub Actions sets these environment variables automatically.
-// When run on your laptop they don't exist, so we fall back to "local".
+// Jenkins sets JOB_NAME, BUILD_NUMBER, NODE_NAME, BUILD_URL automatically;
+// the Jenkinsfile adds GIT_URL, GIT_BRANCH and GIT_COMMIT after the checkout.
 const env = process.env;
-const repository = env.GITHUB_REPOSITORY || 'local';
-const runId = env.GITHUB_RUN_ID || 'local';
+const onJenkins = Boolean(env.JENKINS_URL);
+const onGitHub = env.GITHUB_ACTIONS === 'true';
 
 const report = {
-  repository,
-  branch: env.GITHUB_REF_NAME || 'local',
-  commitSha: env.GITHUB_SHA || 'local',
-  pipelineRunId: runId,
-  pipelineRunUrl: env.GITHUB_RUN_ID
-    ? `${env.GITHUB_SERVER_URL}/${repository}/actions/runs/${runId}`
-    : null,
+  ciServer: onJenkins ? 'Jenkins' : onGitHub ? 'GitHub Actions' : 'local',
+  repository: env.GIT_URL || env.GITHUB_REPOSITORY || 'local',
+  branch: env.GIT_BRANCH || env.GITHUB_REF_NAME || 'local',
+  commitSha: env.GIT_COMMIT || env.GITHUB_SHA || 'local',
+  jobName: env.JOB_NAME || null,
+  buildNumber: env.BUILD_NUMBER || env.GITHUB_RUN_ID || 'local',
+  buildUrl:
+    env.BUILD_URL ||
+    (env.GITHUB_RUN_ID
+      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+      : null),
+  agentName: env.NODE_NAME || null,
   timestamp: new Date().toISOString(),
   tests: [],
   summary: { total: 0, passed: 0, failed: 0 },
@@ -36,7 +41,7 @@ const report = {
 };
 
 if (!fs.existsSync(JEST_FILE)) {
-  // The tests never produced results (e.g. npm ci failed). Still send a report.
+  // The tests never produced results (e.g. npm ci failed). Still write a report.
   report.overallStatus = 'error';
   report.error = 'jest-results.json not found: the tests did not run.';
 } else {

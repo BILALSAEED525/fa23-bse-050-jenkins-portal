@@ -1,87 +1,52 @@
-// Builds test-report.json from Jest's results + CI information.
-// Works on Jenkins (and still on GitHub Actions or your laptop).
+// Local report receiver.
+// Runs on YOUR computer. The CI pipeline sends the test report here (through ngrok),
+// and this server saves it as test-report.json.
 //
-// Input:  jest-results.json  (created by: npm test -- --json --outputFile=jest-results.json)
-// Output: test-report.json   (archived in Jenkins and sent to the local receiver)
+// Start it with:  node receiver.js
 
+const express = require('express');
 const fs = require('fs');
 const path = require('path');
 
-const JEST_FILE = path.join(__dirname, 'jest-results.json');
+const PORT = process.env.RECEIVER_PORT || 5001;
 const REPORT_FILE = path.join(__dirname, 'test-report.json');
 
-// Jest failure messages contain colour codes like "\u001b[31m". Remove them.
-function stripColors(text) {
-  return String(text).replace(/\u001b\[[0-9;]*m/g, '');
-}
+// Optional password. If REPORT_TOKEN is set, only requests that send the same
+// value in the "x-report-token" header are accepted (the ngrok URL is public).
+const TOKEN = process.env.REPORT_TOKEN;
 
-// Jenkins sets JOB_NAME, BUILD_NUMBER, NODE_NAME, BUILD_URL automatically;
-// the Jenkinsfile adds GIT_URL, GIT_BRANCH and GIT_COMMIT after the checkout.
-const env = process.env;
-const onJenkins = Boolean(env.JENKINS_URL);
-const onGitHub = env.GITHUB_ACTIONS === 'true';
+const app = express();
+app.use(express.json({ limit: '1mb' }));
 
-const report = {
-  ciServer: onJenkins ? 'Jenkins' : onGitHub ? 'GitHub Actions' : 'local',
-  repository: env.GIT_URL || env.GITHUB_REPOSITORY || 'local',
-  branch: env.GIT_BRANCH || env.GITHUB_REF_NAME || 'local',
-  commitSha: env.GIT_COMMIT || env.GITHUB_SHA || 'local',
-  jobName: env.JOB_NAME || null,
-  buildNumber: env.BUILD_NUMBER || env.GITHUB_RUN_ID || 'local',
-  buildUrl:
-    env.BUILD_URL ||
-    (env.GITHUB_RUN_ID
-      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
-      : null),
-  agentName: env.NODE_NAME || null,
-  timestamp: new Date().toISOString(),
-  tests: [],
-  summary: { total: 0, passed: 0, failed: 0 },
-  overallStatus: 'failed',
-};
+// Quick check that the receiver is running (open it in a browser)
+app.get('/', (req, res) => {
+  res.send('Report receiver is running.');
+});
 
-if (!fs.existsSync(JEST_FILE)) {
-  // The tests never produced results (e.g. npm ci failed). Still write a report.
-  report.overallStatus = 'error';
-  report.error = 'jest-results.json not found: the tests did not run.';
-} else {
-  const jest = JSON.parse(fs.readFileSync(JEST_FILE, 'utf8'));
-
-  for (const file of jest.testResults || []) {
-    // A test file that crashed before running (e.g. syntax error) has no test results
-    if ((file.assertionResults || []).length === 0 && file.message) {
-      report.tests.push({
-        name: path.basename(file.name),
-        result: 'failed',
-        failureMessage: stripColors(file.message).trim(),
-      });
-      continue;
-    }
-
-    for (const t of file.assertionResults) {
-      report.tests.push({
-        name: t.title,
-        result: t.status, // "passed", "failed" or "pending"
-        failureMessage:
-          t.status === 'failed' ? stripColors((t.failureMessages || []).join('\n')).trim() : null,
-      });
-    }
+// The CI pipeline POSTs the test report here
+app.post('/report', (req, res) => {
+  if (TOKEN && req.get('x-report-token') !== TOKEN) {
+    return res.status(401).json({ message: 'Invalid or missing report token.' });
   }
 
-  const passed = report.tests.filter((t) => t.result === 'passed').length;
-  const failed = report.tests.filter((t) => t.result === 'failed').length;
+  const report = req.body;
+  if (!report || typeof report !== 'object' || !Array.isArray(report.tests)) {
+    return res.status(400).json({ message: 'Invalid report: expected JSON with a "tests" array.' });
+  }
 
-  report.summary = { total: report.tests.length, passed, failed };
-  report.overallStatus = jest.success && failed === 0 ? 'passed' : 'failed';
-}
+  fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2));
 
-fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2));
+  const summary = report.summary || {};
+  console.log(
+    `[${new Date().toLocaleString()}] Report received: ${report.overallStatus || 'unknown'} ` +
+      `(${summary.passed ?? '?'}/${summary.total ?? '?'} passed) ` +
+      `commit ${report.commitSha ? report.commitSha.slice(0, 7) : '?'} -> saved to ${REPORT_FILE}`
+  );
 
-console.log(`Report written to ${REPORT_FILE}`);
-console.log(
-  `Overall: ${report.overallStatus} | total ${report.summary.total}, ` +
-    `passed ${report.summary.passed}, failed ${report.summary.failed}`
-);
-for (const t of report.tests) {
-  console.log(`  ${t.result === 'passed' ? 'PASS' : 'FAIL'}  ${t.name}`);
-}
+  res.json({ message: 'Report saved.' });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Report receiver listening at http://localhost:${PORT}`);
+  console.log(`Reports will be saved to ${REPORT_FILE}`);
+});
